@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Punti Admin — Web App</title>
+  <style>
+    :root { --bg:#f4f5f7; --card:#fff; --ink:#111827; --muted:#6b7280; --accent:#111827; }
+    body { font-family: system-ui, -apple-system, sans-serif; margin: 12px; background: var(--bg); color: var(--ink); }
+    .card { background: var(--card); border-radius: 14px; padding: 14px; margin-bottom: 12px; box-shadow: 0 2px 8px rgba(0,0,0,.06); }
+    .hero { background: var(--accent); color: #fff; }
+    .saldo { font-size: 34px; font-weight: 800; margin: 4px 0; }
+    .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; background: rgba(255,255,255,.16); }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    input, select, button { font-size: 15px; padding: 10px 12px; border-radius: 10px; border: 1px solid #d1d5db; }
+    input, select { flex: 1; min-width: 120px; background: #fff; }
+    button { border: none; font-weight: 700; cursor: pointer; }
+    .btn-dark { background: #111827; color: #fff; }
+    .btn-ghost { background: #e5e7eb; color: #111827; }
+    .btn-pos { background: #dcfce7; color: #166534; width: 100%; text-align: left; margin-bottom: 8px; }
+    .btn-neg { background: #fee2e2; color: #991b1b; width: 100%; text-align: left; margin-bottom: 8px; }
+    .btn-ok  { background: #fef3c7; color: #92400e; border: 2px solid #f59e0b; width: 100%; text-align: left; margin-bottom: 8px; }
+    .btn-no  { background: #f3f4f6; color: #4b5563; width: 100%; text-align: left; margin-bottom: 8px; }
+    .meta { font-size: 12px; opacity: .82; margin-top: 2px; }
+    .tabs { display: flex; gap: 6px; margin-bottom: 10px; }
+    .tabs button { flex: 1; background: #e5e7eb; color: #111827; }
+    .tabs button.active { background: #111827; color: #fff; }
+    .log-item { font-size: 13px; padding: 8px 0; border-bottom: 1px solid #eef2f7; }
+    .hide { display: none; }
+    .readonly .admin-only { display: none !important; }
+  </style>
+</head>
+<body id="app" class="readonly">
+  <div class="card hero">
+    <div class="row" style="justify-content:space-between;">
+      <span class="badge" id="mode-badge">SOLA LETTURA</span>
+      <button class="btn-ghost" style="padding:6px 10px;font-size:12px;" onclick="toggleAdmin()">Sblocca Admin</button>
+    </div>
+    <div class="saldo" id="saldo">0 pt</div>
+    <div class="row admin-only" style="margin-top:8px;">
+      <label style="font-size:13px;">Ripetizioni:</label>
+      <input type="number" id="qty" value="1" min="1" max="50" style="max-width:80px;color:#111827;" />
+      <button class="btn-ghost" onclick="undo()">Annulla ultimo</button>
+    </div>
+  </div>
+
+  <div class="tabs">
+    <button id="t-az" class="active" onclick="showTab('az')">Azioni</button>
+    <button id="t-pr" onclick="showTab('pr')">Premi</button>
+    <button id="t-log" onclick="showTab('log')">Storico</button>
+    <button id="t-cfg" class="admin-only" onclick="showTab('cfg')">+ / Sync</button>
+  </div>
+
+  <div class="card" id="p-az">
+    <input type="text" id="q" placeholder="Cerca azione o penalità..." oninput="render()" style="width:100%;box-sizing:border-box;margin-bottom:10px;" />
+    <div id="list-az"></div>
+  </div>
+
+  <div class="card hide" id="p-pr">
+    <div id="list-pr"></div>
+  </div>
+
+  <div class="card hide" id="p-log">
+    <div class="row admin-only" style="margin-bottom:8px;">
+      <button class="btn-dark" onclick="exportJson()">Esporta JSON</button>
+      <button class="btn-ghost" onclick="resetAll()">Azzera</button>
+    </div>
+    <div id="list-log"></div>
+  </div>
+
+  <div class="card hide admin-only" id="p-cfg">
+    <h4 style="margin:0 0 8px;">Nuova azione / penalità / premio</h4>
+    <div class="row" style="margin-bottom:8px;">
+      <select id="new-type">
+        <option value="azione">Azione / Penalità</option>
+        <option value="premio">Premio</option>
+      </select>
+      <input type="number" id="new-pts" placeholder="Punti (es. 5 o -5)" />
+    </div>
+    <input type="text" id="new-name" placeholder="Nome voce" style="width:100%;box-sizing:border-box;margin-bottom:8px;" />
+    <button class="btn-dark" style="width:100%;margin-bottom:14px;" onclick="addItem()">Salva voce</button>
+
+    <h4 style="margin:0 0 8px;">Sincronizzazione Firebase (opzionale)</h4>
+    <input type="text" id="fb-url" placeholder="https://TUO-PROGETTO-default-rtdb.firebaseio.com/stato.json" style="width:100%;box-sizing:border-box;margin-bottom:8px;" />
+    <div class="row">
+      <button class="btn-dark" onclick="saveSync()">Salva URL &amp; Sincronizza</button>
+      <button class="btn-ghost" onclick="pullCloud()">Scarica ora</button>
+    </div>
+    <div class="meta" id="sync-status">Modalità locale (nessun cloud collegato).</div>
+  </div>
+
+<script>
+const ADMIN_PIN = '8101977'; // Cambia questo PIN prima di pubblicare
+const STORAGE_KEY = 'punti_webapp_v1';
+const SYNC_KEY = 'punti_webapp_sync_url';
+
+const DEFAULT_DATA = {
+  saldo: 0,
+  azioni: [
+    { name: 'Giorno in castità', pts: 1 }, { name: 'Mutandine femminili (1 giorno)', pts: 1 },
+    { name: 'CBT leggero', pts: 1 }, { name: 'Lavaggio a mano biancheria', pts: 1 },
+    { name: 'Collare a casa', pts: 1 }, { name: 'Piedi Miss (lecca/massaggia)', pts: 1 },
+    { name: 'Esercizi nudo', pts: 1 }, { name: 'Stivali/piedi (1 ora)', pts: 2 },
+    { name: 'Buttplug (mezza giornata)', pts: 2 }, { name: 'Cunnilingus con orgasmo', pts: 2 },
+    { name: 'Abiti da ragazza (1 giorno, casa)', pts: 2 }, { name: 'Strap-on (20 min)', pts: 2 },
+    { name: 'Collant/reggiseno sotto abiti', pts: 2 }, { name: 'Faccende domestiche', pts: 2 },
+    { name: 'Sputo addosso', pts: 2 }, { name: 'Baciare lato B (10 volte)', pts: 2 },
+    { name: 'Leccare Miss dolcemente (1 ora)', pts: 2 }, { name: 'Legato posizione scomoda (2h)', pts: 3 },
+    { name: 'Buttplug (3 ore)', pts: 3 }, { name: 'Dormire legato aquila (1 notte)', pts: 3 },
+    { name: 'Massaggio schiena Miss', pts: 3 }, { name: 'Spogliarello', pts: 3 },
+    { name: 'CBT duro', pts: 3 }, { name: 'GAG con dildo (1 ora)', pts: 3 },
+    { name: 'Foto umiliante alla Miss', pts: 4 }, { name: 'Buttplug (1 giorno)', pts: 5 },
+    { name: 'Candele', pts: 5 }, { name: 'Sputo in bocca Miss', pts: 5 },
+    { name: 'Leccare lato B Miss', pts: 5 }, { name: 'Amica Miss: gabbia', pts: 5 },
+    { name: 'Unghie piedi rosso/rosa', pts: 6 }, { name: 'Padrona 24h (anche fuori)', pts: 7 },
+    { name: 'Perdere 1 kg', pts: 7 }, { name: 'Quattro zampe (1 ora)', pts: 7 },
+    { name: 'Sculacciata (+2 oggetto)', pts: 7 }, { name: 'Bere urina Miss', pts: 10 },
+    { name: 'Amico: gabbia', pts: 10 }, { name: 'CBT estremo', pts: 10 },
+    { name: 'Bondage/torture (1 ora)', pts: 12 }, { name: 'Completo ragazza fuori + trucco', pts: 15 },
+    { name: 'Far arrabbiare / arrabbiarsi', pts: -20 }, { name: 'Dimenticata faccenda', pts: -15 },
+    { name: 'Parlare/chiedere orgasmo', pts: -10 }, { name: 'Peli non rasati', pts: -5 },
+    { name: 'Piagnucolare', pts: -2 }, { name: 'Niente allenamento', pts: -2 },
+    { name: 'Non seduto per pipì', pts: -2 }, { name: 'Bagno senza permesso', pts: -1 }
+  ],
+  premi: [
+    { name: 'Massaggio corpo (30 min)', cost: 50 }, { name: 'Piacere con gabbia (15 min)', cost: 50 },
+    { name: 'Orgasmo rovinato in gabbia', cost: 70 }, { name: 'Aratro + venire sul viso', cost: 80 },
+    { name: 'Corpo Miss (lecca/inghiotte)', cost: 85 }, { name: 'Biscotto/alimento', cost: 85 },
+    { name: 'Cavalcando dildo', cost: 85 }, { name: 'Dito anale (mano non attiva)', cost: 90 },
+    { name: 'Con buttplug', cost: 90 }, { name: 'Su strap-on e pulire', cost: 95 },
+    { name: 'Corpo Miss (senza pulire)', cost: 100 }, { name: 'Miss si spoglia / insieme', cost: 120 },
+    { name: 'Anale Miss (no orgasmo)', cost: 150 }, { name: 'Scelta piacere (finale Miss)', cost: 200 },
+    { name: 'Anale Miss e venire dentro', cost: 250 }, { name: 'Orale Miss (viso/bocca)', cost: 300 },
+    { name: 'Piena scelta', cost: 400 }
+  ],
+  log: []
+};
+
+let isAdmin = false;
+let db = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null') || structuredClone(DEFAULT_DATA);
+let syncUrl = localStorage.getItem(SYNC_KEY) || '';
+document.getElementById('fb-url').value = syncUrl;
+
+function toggleAdmin() {
+  if (isAdmin) { isAdmin = false; applyMode(); return; }
+  const pin = prompt('Inserisci PIN Admin:');
+  if (pin === ADMIN_PIN) { isAdmin = true; applyMode(); }
+  else if (pin !== null) alert('PIN errato');
+}
+
+function applyMode() {
+  document.getElementById('app').classList.toggle('readonly', !isAdmin);
+  document.getElementById('mode-badge').textContent = isAdmin ? 'ADMIN ATTIVO' : 'SOLA LETTURA';
+  render();
+}
+
+function showTab(t) {
+  ['az','pr','log','cfg'].forEach(x => {
+    document.getElementById('p-'+x).classList.toggle('hide', x !== t);
+    document.getElementById('t-'+x).classList.toggle('active', x === t);
+  });
+}
+
+async function save(pushCloud = true) {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
+  render();
+  if (pushCloud && syncUrl && isAdmin) {
+    try {
+      await fetch(syncUrl, { method: 'PUT', body: JSON.stringify(db) });
+      document.getElementById('sync-status').textContent = 'Sincronizzato su cloud.';
+    } catch (e) {
+      document.getElementById('sync-status').textContent = 'Errore sync cloud.';
+    }
+  }
+}
+
+async function pullCloud() {
+  if (!syncUrl) return;
+  try {
+    const res = await fetch(syncUrl);
+    const data = await res.json();
+    if (data && Array.isArray(data.azioni)) {
+      db = data;
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
+      document.getElementById('sync-status').textContent = 'Aggiornato dal cloud.';
+      render();
+    }
+  } catch (e) {
+    document.getElementById('sync-status').textContent = 'Impossibile leggere dal cloud.';
+  }
+}
+
+function saveSync() {
+  syncUrl = document.getElementById('fb-url').value.trim();
+  localStorage.setItem(SYNC_KEY, syncUrl);
+  pullCloud();
+}
+
+function applyAction(name, pts) {
+  if (!isAdmin) return;
+  const qty = Math.max(1, Number(document.getElementById('qty').value) || 1);
+  const delta = pts * qty;
+  db.saldo += delta;
+  db.log.unshift({ time: new Date().toLocaleString('it-IT'), text: `${name}${qty>1?' x'+qty:''}`, delta });
+  document.getElementById('qty').value = 1;
+  save();
+}
+
+function redeem(name, cost) {
+  if (!isAdmin) return;
+  if (db.saldo < cost) return alert('Punti insufficienti');
+  if (!confirm(`Riscattare "${name}" per ${cost} pt?`)) return;
+  db.saldo -= cost;
+  db.log.unshift({ time: new Date().toLocaleString('it-IT'), text: `PREMIO: ${name}`, delta: -cost });
+  save();
+}
+
+function undo() {
+  if (!isAdmin) return;
+  const last = db.log.shift();
+  if (!last) return;
+  db.saldo -= last.delta;
+  save();
+}
+
+function addItem() {
+  if (!isAdmin) return;
+  const type = document.getElementById('new-type').value;
+  const name = document.getElementById('new-name').value.trim();
+  const pts = Number(document.getElementById('new-pts').value);
+  if (!name || !pts) return;
+  if (type === 'premio') db.premi.push({ name, cost: Math.abs(pts) });
+  else db.azioni.push({ name, pts });
+  document.getElementById('new-name').value = '';
+  document.getElementById('new-pts').value = '';
+  save();
+}
+
+function exportJson() {
+  const blob = new Blob([JSON.stringify(db, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'punti-backup.json';
+  a.click();
+}
+
+function resetAll() {
+  if (!isAdmin || !confirm('Azzerare saldo e storico?')) return;
+  db.saldo = 0; db.log = []; save();
+}
+
+function render() {
+  document.getElementById('saldo').textContent = db.saldo + ' pt';
+  const q = (document.getElementById('q').value || '').toLowerCase();
+  const az = document.getElementById('list-az'); az.innerHTML = '';
+  db.azioni.filter(a => a.name.toLowerCase().includes(q)).forEach(a => {
+    const b = document.createElement('button');
+    b.className = a.pts < 0 ? 'btn-neg' : 'btn-pos';
+    b.innerHTML = `${a.pts>0?'+':''}${a.pts} pt — ${a.name}`;
+    b.onclick = () => applyAction(a.name, a.pts);
+    az.appendChild(b);
+  });
+
+  const pr = document.getElementById('list-pr'); pr.innerHTML = '';
+  db.premi.forEach(p => {
+    const ok = db.saldo >= p.cost;
+    const b = document.createElement('button');
+    b.className = ok ? 'btn-ok' : 'btn-no';
+    b.innerHTML = `${p.cost} pt — ${p.name}<div class="meta">${ok ? (isAdmin ? 'RAGGIUNTO — Tocca per riscattare' : 'RAGGIUNTO') : 'Mancano ' + (p.cost - db.saldo) + ' pt'}</div>`;
+    b.onclick = () => redeem(p.name, p.cost);
+    pr.appendChild(b);
+  });
+
+  document.getElementById('list-log').innerHTML = db.log.slice(0, 50).map(x =>
+    `<div class="log-item"><strong>${x.delta>0?'+':''}${x.delta} pt</strong> · ${x.text}<div class="meta">${x.time}</div></div>`
+  ).join('') || '<div class="meta">Nessun movimento.</div>';
+}
+
+render();
+if (syncUrl) pullCloud();
+</script>
+</body>
+</html>
